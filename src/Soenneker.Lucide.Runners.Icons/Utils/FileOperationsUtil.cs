@@ -1,12 +1,14 @@
 using System;
-using System.Collections.Generic;
+using System.Buffers;
+using System.Globalization;
+using System.IO.Hashing;
+using System.Text;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Soenneker.Git.Util.Abstract;
-using Soenneker.Hashing.XxHash;
 using Soenneker.Lucide.Runners.Icons.Utils.Abstract;
 using Soenneker.Utils.Directory.Abstract;
 using Soenneker.Utils.Dotnet.Abstract;
@@ -103,7 +105,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
     {
         var svgFiles = await _directoryUtil.GetFilesByExtension(directory, ".svg", cancellationToken: cancellationToken);
         svgFiles.Sort(StringComparer.Ordinal);
-        var manifestParts = new List<KeyValuePair<string, string>>(svgFiles.Count);
+        var hash = new XxHash3();
 
         foreach (string svgFile in svgFiles)
         {
@@ -113,20 +115,29 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             if (svg is null)
                 throw new FileNotFoundException("Could not read SVG file", svgFile);
 
-            manifestParts.Add(new KeyValuePair<string, string>(relativePath, svg));
+            AppendLine(hash, relativePath);
+            AppendLine(hash, svg);
         }
 
-        using var builder = new PooledStringBuilder();
+        return hash.GetCurrentHashAsUInt64().ToString("x16", CultureInfo.InvariantCulture);
+    }
 
-        foreach (KeyValuePair<string, string> part in manifestParts)
+    private static void AppendLine(XxHash3 hash, string value)
+    {
+        int size = Encoding.UTF8.GetMaxByteCount(value.Length);
+        byte[]? rented = null;
+        Span<byte> buffer = size <= 512 ? stackalloc byte[size] : (rented = ArrayPool<byte>.Shared.Rent(size));
+        try
         {
-            builder.Append(part.Key);
-            builder.Append('\n');
-            builder.Append(part.Value);
-            builder.Append('\n');
+            int written = Encoding.UTF8.GetBytes(value, buffer);
+            hash.Append(buffer[..written]);
+            hash.Append("\n"u8);
         }
-
-        return XxHash3Util.Hash(builder.ToString());
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private async ValueTask RestoreAndBuild(string projectPath, CancellationToken cancellationToken)
@@ -161,14 +172,22 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         if (svgTagEnd < 0)
             return svg;
 
-        string openingTag = svg[svgStart..svgTagEnd];
-        string normalizedOpeningTag = Regex.Replace(openingTag, "\\s+(width|height)=(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "", RegexOptions.IgnoreCase);
+        ReadOnlySpan<char> tag = svg.AsSpan(svgStart, svgTagEnd - svgStart);
+        var matches = Regex.EnumerateMatches(tag, "\\s+(width|height)=(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOptions.IgnoreCase);
+        if (!matches.MoveNext())
+            return svg;
 
         using var builder = new PooledStringBuilder(svg.Length);
-        builder.Append(svg.AsSpan(0, svgStart));
-        builder.Append(normalizedOpeningTag);
-        builder.Append(svg.AsSpan(svgTagEnd));
+        int offset = 0;
+        do
+        {
+            ValueMatch match = matches.Current;
+            int start = svgStart + match.Index;
+            builder.Append(svg.AsSpan(offset, start - offset));
+            offset = start + match.Length;
+        } while (matches.MoveNext());
 
+        builder.Append(svg.AsSpan(offset));
         return builder.ToString();
     }
 
