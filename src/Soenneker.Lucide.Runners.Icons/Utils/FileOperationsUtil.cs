@@ -54,19 +54,33 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
             var svgFiles = await _directoryUtil.GetFilesByExtension(upstreamIconsDirectory, ".svg", cancellationToken: cancellationToken);
 
+            // All files come from one directory. Sorting the source paths gives the
+            // same ordinal filename order as sorting the flat destination directory.
+            svgFiles.Sort(StringComparer.Ordinal);
+            var hash = new XxHash3();
             foreach (string svgFile in svgFiles)
             {
-                string targetPath = Path.Combine(targetResourcesDirectory, Path.GetFileName(svgFile));
-                await CopySvgWithoutDimensions(svgFile, targetPath, cancellationToken);
+                string fileName = Path.GetFileName(svgFile);
+                string targetPath = Path.Combine(targetResourcesDirectory, fileName);
+                string? source = await _fileUtil.TryRead(svgFile, cancellationToken: cancellationToken);
+                if (source is null)
+                    throw new FileNotFoundException("Could not read SVG file", svgFile);
+
+                string svg = RemoveSvgDimensionAttributes(source);
+                await _fileUtil.Write(targetPath, svg, cancellationToken: cancellationToken);
+
+                AppendLine(hash, fileName.Replace('\\', '/'));
+                // Match the BOM handling of reading the UTF-8 output back from disk.
+                AppendLine(hash, svg.AsSpan(svg.StartsWith('\uFEFF') ? 1 : 0));
             }
 
             _logger.LogInformation("Copied {Count} Lucide SVG resources from upstream commit {UpstreamCommit}", svgFiles.Count, upstreamCommit);
 
-            string newHash = await HashSvgDirectory(targetResourcesDirectory, cancellationToken);
+            string newHash = hash.GetCurrentHashAsUInt64().ToString("x16", CultureInfo.InvariantCulture);
             string hashPath = Path.Combine(targetDirectory, HashFileName);
             string? existingHash = await _fileUtil.TryRead(hashPath, cancellationToken: cancellationToken);
 
-            if (StringComparer.Ordinal.Equals(existingHash?.Trim(), newHash))
+            if (existingHash.AsSpan().Trim().SequenceEqual(newHash))
             {
                 _logger.LogInformation("{Library} hash is already current at upstream commit {UpstreamCommit}", Constants.Library, upstreamCommit);
                 return;
@@ -101,28 +115,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await _gitUtil.CommitAndPush(targetDirectory, $"Update Lucide icons from upstream {upstreamCommit[..12]}", token, name, email, cancellationToken);
     }
 
-    private async ValueTask<string> HashSvgDirectory(string directory, CancellationToken cancellationToken)
-    {
-        var svgFiles = await _directoryUtil.GetFilesByExtension(directory, ".svg", cancellationToken: cancellationToken);
-        svgFiles.Sort(StringComparer.Ordinal);
-        var hash = new XxHash3();
-
-        foreach (string svgFile in svgFiles)
-        {
-            string relativePath = Path.GetRelativePath(directory, svgFile).Replace('\\', '/');
-            string? svg = await _fileUtil.TryRead(svgFile, cancellationToken: cancellationToken);
-
-            if (svg is null)
-                throw new FileNotFoundException("Could not read SVG file", svgFile);
-
-            AppendLine(hash, relativePath);
-            AppendLine(hash, svg);
-        }
-
-        return hash.GetCurrentHashAsUInt64().ToString("x16", CultureInfo.InvariantCulture);
-    }
-
-    private static void AppendLine(XxHash3 hash, string value)
+    private static void AppendLine(XxHash3 hash, ReadOnlySpan<char> value)
     {
         int size = Encoding.UTF8.GetMaxByteCount(value.Length);
         byte[]? rented = null;
@@ -148,16 +141,6 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         if (!successful)
             throw new InvalidOperationException($"{Constants.Library} build failed");
-    }
-
-    private async ValueTask CopySvgWithoutDimensions(string sourcePath, string targetPath, CancellationToken cancellationToken)
-    {
-        string? svg = await _fileUtil.TryRead(sourcePath, cancellationToken: cancellationToken);
-
-        if (svg is null)
-            throw new FileNotFoundException("Could not read SVG file", sourcePath);
-
-        await _fileUtil.Write(targetPath, RemoveSvgDimensionAttributes(svg), cancellationToken: cancellationToken);
     }
 
     private static string RemoveSvgDimensionAttributes(string svg)
