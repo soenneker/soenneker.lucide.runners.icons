@@ -135,9 +135,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
     private async ValueTask RestoreAndBuild(string projectPath, CancellationToken cancellationToken)
     {
-        await _dotnetUtil.Restore(projectPath, verbosity: "minimal", cancellationToken: cancellationToken);
-
-        bool successful = await _dotnetUtil.Build(projectPath, configuration: "Release", restore: false, verbosity: "minimal", cancellationToken: cancellationToken);
+        bool successful = await _dotnetUtil.Build(projectPath, configuration: "Release", restore: true, verbosity: "minimal", cancellationToken: cancellationToken);
 
         if (!successful)
             throw new InvalidOperationException($"{Constants.Library} build failed");
