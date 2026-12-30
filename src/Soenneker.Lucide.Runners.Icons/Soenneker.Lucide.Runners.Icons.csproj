@@ -27,7 +27,7 @@
         <PackageReference Include="Soenneker.Extensions.LoggerConfiguration" Version="11.0.1552" />
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
         <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
-        <PackageReference Include="Soenneker.Git.Util" Version="11.0.4061" />
+        <PackageReference Include="Soenneker.Git.Util" Version="11.0.4062" />
         <PackageReference Include="Soenneker.Utils.Dotnet" Version="11.0.2789" />
 </ItemGroup>
     <ItemGroup>
